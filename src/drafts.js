@@ -1,8 +1,12 @@
-import {HttpError, json, validateSend} from './core.js';
+import {HttpError, json, validateSend, validateAttachments, decodedSize} from './core.js';
 import {safeMessageHtml} from './format.js';
 import {send} from './send.js';
 
-const view = row => ({id:row.id, ...JSON.parse(row.payload), createdAt:row.created_at, sentId:row.sent_id, status:row.sent_id?'sent':'draft'});
+const view = row => {
+  const saved = JSON.parse(row.payload);
+  if (saved.attachments) saved.attachments = saved.attachments.map(({content, ...rest}) => ({...rest, size:content ? decodedSize(content) : undefined}));
+  return {id:row.id, ...saved, createdAt:row.created_at, sentId:row.sent_id, status:row.sent_id?'sent':'draft'};
+};
 
 export async function drafts(request, env, configured, user) {
   const path = new URL(request.url).pathname;
@@ -18,6 +22,8 @@ export async function drafts(request, env, configured, user) {
       if (typeof input.html !== 'string' || input.html.length > 100000) throw new HttpError(400,'Formatted message is too large');
       saved.html = safeMessageHtml(input.html);
     }
+    const attachments = validateAttachments(input.attachments);
+    if (attachments.length) saved.attachments = attachments;
     if (input.replyToId !== undefined) {
       if (typeof input.replyToId !== 'string' || !await env.DB.prepare('SELECT id FROM messages WHERE id=? AND account_id=?').bind(input.replyToId,input.accountId).first()) throw new HttpError(400,'Reply must use the original project account');
       saved.replyToId = input.replyToId;

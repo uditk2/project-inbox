@@ -303,3 +303,22 @@ test('setup can be limited to chosen tools', async () => {
   assert.deepEqual(results, { Codex: 'added' });
   assert.ok(calls.every(bin => bin === 'codex'));
 });
+test('attachments are validated, sent to Resend, and kept off drafts and message records',async()=>{
+  const f=await fixture();const originalFetch=globalThis.fetch;let sent;
+  globalThis.fetch=async(url,options)=>{if(options?.method==='POST'){sent=JSON.parse(options.body);return Response.json({id:'att-1'});}return Response.json({});};
+  try {
+    const content=Buffer.from('hello document').toString('base64');
+    const base={accountId:'studio',to:['reader@example.com'],subject:'Files',text:'See attached.'};
+    for(const bad of [[{filename:'a/b.pdf',content}],[{filename:'a.pdf'}],[{filename:'a.pdf',content,url:'https://x.example/a.pdf'}],[{filename:'a.pdf',content:'***'}],[{filename:'a.pdf',url:'http://x.example/a.pdf'}],[{filename:'a.pdf',url:'https://user:pw@x.example/a.pdf'}],'file',Array(11).fill({filename:'a.pdf',content})])
+      assert.equal((await worker.fetch(request('/api/drafts','POST',{...base,attachments:bad}),f.env)).status,400);
+    const huge=Buffer.alloc(1000000).toString('base64');
+    assert.equal((await worker.fetch(request('/api/drafts','POST',{...base,attachments:[{filename:'huge.bin',content:huge}]}),f.env)).status,413);
+    const draft=await (await worker.fetch(request('/api/drafts','POST',{...base,attachments:[{filename:'a.pdf',content,contentType:'application/pdf'},{filename:'b.zip',url:'https://files.example.com/b.zip'}]}),f.env)).json();
+    assert.ok(!JSON.stringify(draft).includes(content));assert.equal(draft.attachments[0].size,14);
+    const sentResponse=await worker.fetch(request(`/api/drafts/${draft.id}/send`,'POST',{}),f.env);assert.equal(sentResponse.status,200);
+    assert.deepEqual(sent.attachments,[{filename:'a.pdf',content_type:'application/pdf',content},{filename:'b.zip',path:'https://files.example.com/b.zip'}]);
+    const row=await f.env.DB.prepare('SELECT attachments FROM messages WHERE provider_id=?').bind('att-1').first();
+    assert.ok(!row.attachments.includes(content));assert.equal(JSON.parse(row.attachments)[1].url,'https://files.example.com/b.zip');
+    const direct=await worker.fetch(request('/api/send','POST',{...base,requestId:crypto.randomUUID(),attachments:[{filename:'c.txt',content}]}),f.env);assert.equal(direct.status,200);
+  }finally{globalThis.fetch=originalFetch;f.close();}
+});

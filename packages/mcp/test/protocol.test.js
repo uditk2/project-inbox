@@ -8,13 +8,13 @@ import {openDatabase} from '../../../src/sqlite.js';
 import {insertMessage} from '../../../src/core.js';
 import {fileURLToPath} from 'node:url';
 
-test('MCP handshake and fourteen tools work through real local APIs; draft retries send once',async()=>{
+test('MCP handshake and sixteen tools work through real local APIs; draft retries send once',async()=>{
   const DB=openDatabase(':memory:',new URL('../../../migrations/',import.meta.url));
   const env={DB,LOCAL_APP:'true',MAIL_ACCOUNTS_JSON:JSON.stringify([{id:'test',name:'Test project',mailbox:'hello@example.com',apiKey:'re_test_key_not_for_agents'}])};
   await insertMessage(DB,{id:'test:in:original',account_id:'test',provider_id:'original',direction:'inbound',sender:'reader@example.com',recipients:'["hello@example.com"]',subject:'Hello',body_text:'This is a test message.',body_loaded:1,message_id:'<original@example.com>',received_at:new Date().toISOString()}).run();
   const originalFetch=globalThis.fetch;let sends=0;let sentPayload;
   globalThis.fetch=async(url,options)=>{
-    if(options?.method==='POST') {sends++;sentPayload=JSON.parse(options.body);return Response.json({id:'test-sent'});}
+    if(options?.method==='POST') {sends++;sentPayload=JSON.parse(options.body);return Response.json({id:sends===1?'test-sent':`test-sent-${sends}`});}
     return Response.json({data:[],has_more:false});
   };
   const http=createServer(async(req,res)=>{
@@ -35,7 +35,7 @@ test('MCP handshake and fourteen tools work through real local APIs; draft retri
   };
   try {
     await client.connect(transport);
-    const tools=await client.listTools();assert.equal(tools.tools.length,14);
+    const tools=await client.listTools();assert.equal(tools.tools.length,16);
     assert.equal(tools.tools.find(t=>t.name==='send_draft').annotations.readOnlyHint,false);
     assert.equal((await call('list_accounts')).accounts[0].id,'test');
     assert.equal((await call('sync_mail',{accountId:'test'})).hasMore,false);
@@ -52,6 +52,23 @@ test('MCP handshake and fourteen tools work through real local APIs; draft retri
     assert.equal(sentPayload.headers['In-Reply-To'],'<original@example.com>');
     assert.deepEqual(sentPayload.to,['reader@example.com']);
     assert.equal((await call('list_drafts')).drafts[0].status,'sent');
+    // one-step send with attachments (inline base64 and https link), then a threaded reply, then rejected inputs
+    const pdf=Buffer.from('%PDF-1.4 test document').toString('base64');
+    const files=[{filename:'invoice.pdf',content:pdf,contentType:'application/pdf'},{filename:'big.zip',url:'https://files.example.com/big.zip'}];
+    const direct=await call('send_message',{accountId:'test',to:['reader@example.com'],subject:'Invoice',text:'Attached.',attachments:files});
+    assert.equal(sends,2);assert.ok(direct.draftId&&direct.id);
+    assert.deepEqual(sentPayload.attachments,[{filename:'invoice.pdf',content_type:'application/pdf',content:pdf},{filename:'big.zip',path:'https://files.example.com/big.zip'}]);
+    assert.ok(!JSON.stringify(await call('list_drafts')).includes(pdf),'draft listings must not echo file content');
+    const sentRow=await DB.prepare('SELECT attachments FROM messages WHERE id=?').bind(direct.id).first();
+    assert.ok(!sentRow.attachments.includes(pdf));assert.equal(JSON.parse(sentRow.attachments)[0].filename,'invoice.pdf');
+    await call('reply_to_message',{messageId:'test:in:original',text:'Thanks, report attached.',attachments:[files[0]]});
+    assert.equal(sends,3);assert.equal(sentPayload.subject,'Re: Hello');assert.deepEqual(sentPayload.to,['reader@example.com']);
+    assert.equal(sentPayload.headers['In-Reply-To'],'<original@example.com>');assert.equal(sentPayload.attachments.length,1);
+    for(const bad of [[{filename:'../secret.txt',content:pdf}],[{filename:'a.pdf'}],[{filename:'a.pdf',content:pdf,url:'https://x.example/a.pdf'}],[{filename:'a.pdf',content:'not base64!'}],[{filename:'a.pdf',url:'http://x.example/a.pdf'}]]) {
+      assert.equal((await client.callTool({name:'send_message',arguments:{accountId:'test',to:['reader@example.com'],subject:'Bad',text:'No',attachments:bad}})).isError,true);
+    }
+    assert.equal((await client.callTool({name:'reply_to_message',arguments:{messageId:direct.id,text:'Replying to myself'}})).isError,true);
+    assert.equal(sends,3);
     const logged=await call('log_task',{task_date:'2026-10-25',title:'Paizix submission',project:'test',kind:'listing',status:'sent',external_ref:'paizix-1'});
     const updated=await call('log_task',{task_date:'2026-10-25',title:'Paizix submission',status:'published',result_url:'https://example.com/listing',external_ref:'paizix-1'});
     assert.equal(updated.tasks[0].id,logged.tasks[0].id);

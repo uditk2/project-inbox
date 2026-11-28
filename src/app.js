@@ -142,7 +142,9 @@ export default {
           // Tokens are not sent by browsers on their own, so only cookie and local requests need the same-origin check.
           if (user.via !== 'token' && request.headers.get('Origin') !== url.origin) throw new HttpError(403,'Same-origin JSON request required');
           if (!request.headers.get('Content-Type')?.startsWith('application/json')) throw new HttpError(403,'Same-origin JSON request required');
-          if (Number(request.headers.get('Content-Length') || 0) > 1000000) throw new HttpError(413,'Request too large');
+          // Sending and drafting may carry inline attachments; everything else stays small.
+          const carriesFiles = url.pathname === '/api/send' || url.pathname === '/api/drafts';
+          if (Number(request.headers.get('Content-Length') || 0) > (carriesFiles ? 2000000 : 1000000)) throw new HttpError(413,'Request too large');
         }
         return await api(request,env,user);
       }
