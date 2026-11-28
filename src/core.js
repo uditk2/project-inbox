@@ -90,6 +90,44 @@ export function validateSend(data, configured) {
   if (typeof data.requestId !== 'string' || !/^[0-9a-f-]{36}$/i.test(data.requestId)) throw new HttpError(400, 'Invalid send request');
   return { account, payload: { from: `${account.name || account.id} <${account.mailbox}>`, to, subject: data.subject.trim(), text: data.text } };
 }
+// Attachments arrive either as base64 `content` or as an https `url` that Resend downloads itself.
+// Inline content is capped so a draft and its outbox copy stay under the 2 MB database row limit.
+export const MAX_ATTACHMENTS = 10;
+export const MAX_INLINE_ATTACHMENT_CHARS = 1200000;
+export function validateAttachments(input) {
+  if (input === undefined || input === null) return [];
+  if (!Array.isArray(input) || input.length > MAX_ATTACHMENTS) throw new HttpError(400, `Attach up to ${MAX_ATTACHMENTS} files`);
+  let inline = 0;
+  return input.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new HttpError(400, 'Each attachment must be an object');
+    const filename = typeof item.filename === 'string' ? item.filename.trim() : '';
+    if (!filename || filename.length > 255 || /[\\/\u0000-\u001f]/.test(filename)) throw new HttpError(400, 'Each attachment needs a plain file name without slashes');
+    const link = item.url ?? item.path;
+    if ((item.content === undefined) === (link === undefined)) throw new HttpError(400, 'Give each attachment either base64 content or an https url');
+    const out = { filename };
+    const type = item.contentType ?? item.content_type;
+    if (type !== undefined) {
+      if (typeof type !== 'string' || !/^[\w.+-]+\/[\w.+-]+$/.test(type) || type.length > 100) throw new HttpError(400, 'Attachment contentType must look like application/pdf');
+      out.content_type = type;
+    }
+    if (item.content !== undefined) {
+      const content = typeof item.content === 'string' ? item.content.replace(/\s+/g, '') : '';
+      if (!content || !/^[A-Za-z0-9+/]+={0,2}$/.test(content) || content.length % 4 !== 0) throw new HttpError(400, 'Attachment content must be base64');
+      inline += content.length;
+      if (inline > MAX_INLINE_ATTACHMENT_CHARS) throw new HttpError(413, 'Inline attachments are limited to about 900 KB in total. Host larger files at an https link and attach by url instead.');
+      out.content = content;
+    } else {
+      let url;
+      try { url = new URL(link); } catch { throw new HttpError(400, 'Attachment url must be an https link'); }
+      if (typeof link !== 'string' || link.length > 2000 || url.protocol !== 'https:' || url.username || url.password) throw new HttpError(400, 'Attachment url must be an https link');
+      out.path = url.href;
+    }
+    return out;
+  });
+}
+export const decodedSize = content => content.length / 4 * 3 - (content.endsWith('==') ? 2 : content.endsWith('=') ? 1 : 0);
+// What is kept on the message record: names and sizes only, never the file content.
+export const attachmentSummary = list => JSON.stringify((list || []).map(a => ({ filename: a.filename, content_type: a.content_type || null, size: a.content ? decodedSize(a.content) : null, url: a.path || null })));
 export async function hash(value) {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))), x => x.toString(16).padStart(2, '0')).join('');
 }

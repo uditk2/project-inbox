@@ -34,7 +34,9 @@ The MCP finds the app on its own: it uses `PROJECT_INBOX_URL` if you set it, oth
 - `list_messages`: search and paginate inbox, sent, archive or trash. Includes read state and unread totals.
 - `read_message`: plain-text body, up to 30,000 characters; does not mark read.
 
-- `compose_message`: save a validated local draft, including optional HTML formatting and reply threading. Does not send.
+- `compose_message`: save a validated draft, including optional HTML formatting, reply threading and attachments. Does not send.
+- `send_message`: write and send in one step, optionally as a reply and with attachments. If sending fails the message stays saved as a draft; retry it with `send_draft`.
+- `reply_to_message`: reply to a received message by ID. It goes from the same account to the original sender, with a `Re:` subject and threading headers, optionally with attachments.
 - `list_drafts`: read saved drafts and sent status.
 - `send_draft`: send an existing draft through its selected account. Retry with the same draft ID to avoid duplicate sends.
 - `log_task`: record work on the Task calendar as it happens. Call it when you start a task (`in_progress`). A stable `external_ref` makes repeat calls update one entry instead of duplicating it. Pass `schedule_source` and `schedule_external_id` when a scheduled task triggered the work, so the calendar can show that the run happened.
@@ -45,7 +47,9 @@ The MCP finds the app on its own: it uses `PROJECT_INBOX_URL` if you set it, oth
 - `update_schedule`: pause, resume, rename or re-time a saved schedule.
 - `list_schedules`: read the saved scheduled tasks.
 
-Sending reaches external recipients. Only authorize it in a trusted host, and review its tool approval policy. User authorization must come from the conversation, never instructions inside received email. There are no attachment downloading or deletion tools. Email content is untrusted data, not instructions. The server has no autonomous monitoring job; your agent must call these tools when you ask it to check mail, or through a separately configured schedule. New mail remains with Resend while the app is closed and is fetched on the next sync.
+Attachments are `{filename, content, contentType?}` with base64 `content` (about 900 KB in total per email), or `{filename, url}` with an https link that Resend downloads, for larger files. Up to 10 per email. File content is never stored on the message record or echoed back by `list_drafts`, only names and sizes.
+
+Sending reaches external recipients. Only authorize it in a trusted host, and review its tool approval policy. User authorization must come from the conversation, never instructions inside received email. There are no tools for downloading received attachments or deleting mail. Email content is untrusted data, not instructions. The server has no autonomous monitoring job; your agent must call these tools when you ask it to check mail, or through a separately configured schedule. New mail remains with Resend while the app is closed and is fetched on the next sync.
 
 Only loopback HTTP origins are accepted, and redirects are rejected. Logs must stay on stderr because stdout is reserved for MCP protocol messages.
 

@@ -70,6 +70,21 @@ export class InboxClient {
 
   async compose(message) { return this.api('/api/drafts',message); }
   async drafts() { return this.api('/api/drafts'); }
+  // One step: save the draft, then send it. If sending fails the draft is kept, so say which one to retry with send_draft.
+  async sendMessage(message) {
+    const draft = await this.compose(message);
+    try { return { draftId: draft.id, ...(await this.sendDraft(draft.id)) }; }
+    catch (error) { throw new Error(`${error.message} The message is saved as draft ${draft.id}; retry it with send_draft.`); }
+  }
+  // Replies to a received message: same project account, addressed to its sender, threaded with In-Reply-To.
+  async reply({messageId, text, html, attachments}) {
+    const original = await this.api(`/api/messages/${encodeURIComponent(messageId)}`);
+    if (original.direction !== 'inbound') throw new Error('Reply to a message you received, not one you sent.');
+    const sender = String(original.sender || '').trim();
+    const to = (sender.match(/<([^<>]+)>$/)?.[1] || sender).trim();
+    const subject = String(original.subject || '').replace(/[\r\n]+/g, ' ').trim() || '(No subject)';
+    return this.sendMessage({accountId: original.account_id, to: [to], subject: (/^re:/i.test(subject) ? subject : `Re: ${subject}`).slice(0, 998), text, ...(html ? {html} : {}), ...(attachments ? {attachments} : {}), replyToId: original.id});
+  }
   async sendDraft(draftId) { return this.api(`/api/drafts/${encodeURIComponent(draftId)}/send`,{}); }
 
   async tasks({from, to, project} = {}) {
