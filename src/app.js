@@ -4,6 +4,8 @@ import { drafts } from './drafts.js';
 import { tasks } from './tasks.js';
 import { schedules } from './schedules.js';
 import { authRoutes, authenticate, hosted, signInPage, tokens } from './auth.js';
+import { oauthRoutes } from './oauth.js';
+import { mcpRoute } from './remote-mcp.js';
 import { localRequest, HttpError, json, normalizeReceived, normalizeSent, publicAccount, resend, loadAccounts, encryptCredentials, validEmail } from './core.js';
 
 const messageColumns = 'id,account_id,direction,sender,recipients,subject,substr(body_text,1,180) AS preview,received_at,is_read,archived,trashed,status';
@@ -135,6 +137,17 @@ export default {
       // Anything else is the local app, which only answers on this computer.
       const remote = hosted(env);
       if (remote) { const auth = await authRoutes(request,env); if (auth) return secured(auth,true); }
+      // Remote MCP for claude.ai and other agents: its own OAuth, separate from the browser session and from agent tokens.
+      if (remote) {
+        const oauth = await oauthRoutes(request,env); if (oauth) return secured(oauth,true);
+        const mcp = await mcpRoute(request,env,user => async (path,body) => {
+          const init = body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
+          const response = await api(new Request(new URL(path,request.url),init),env,user);
+          if (!response.ok) throw new HttpError(response.status,(await response.json().catch(()=>({}))).error || 'Request failed');
+          return response.json();
+        });
+        if (mcp) return secured(mcp,true);
+      }
       const user = remote ? await authenticate(request,env) : localRequest(request,env);
       if (!user) return url.pathname.startsWith('/api/') ? json({error:'Sign in required'},401) : secured(signInPage(),true);
       if (url.pathname.startsWith('/api/')) {

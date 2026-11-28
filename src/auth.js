@@ -63,9 +63,13 @@ function claimsOf(idToken) {
   try { return JSON.parse(new TextDecoder().decode(unb64(String(idToken).split('.')[1]))); } catch { return null; }
 }
 
+// Only the OAuth consent page may be returned to after sign-in, so this cannot be used as an open redirect.
+const safeNext = value => (typeof value === 'string' && /^\/oauth\/authorize\?[^#\s]{1,2000}$/.test(value) ? value : '');
+
 async function login(request, env) {
   if (!env.GOOGLE_CLIENT_ID) throw new HttpError(503, 'Sign-in is not configured: set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.');
   const url = new URL(request.url);
+  const next = safeNext(url.searchParams.get('next'));
   const state = b64(crypto.getRandomValues(new Uint8Array(24)));
   const nonce = b64(crypto.getRandomValues(new Uint8Array(24)));
   const verifier = b64(crypto.getRandomValues(new Uint8Array(32)));
@@ -73,7 +77,7 @@ async function login(request, env) {
   const target = new URL(GOOGLE_AUTH);
   target.search = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: `${url.origin}/auth/callback`, response_type: 'code', scope: 'openid email', state, nonce, code_challenge: challenge, code_challenge_method: 'S256', prompt: 'select_account' });
   const secure = isSecure(request);
-  return new Response(null, { status: 302, headers: { Location: target.href, 'Cache-Control': 'no-store', 'Set-Cookie': cookie(cookieNames(secure).flow, await seal(env, 'flow', { state, nonce, verifier }, FLOW_SECONDS), secure, FLOW_SECONDS) } });
+  return new Response(null, { status: 302, headers: { Location: target.href, 'Cache-Control': 'no-store', 'Set-Cookie': cookie(cookieNames(secure).flow, await seal(env, 'flow', { state, nonce, verifier, next }, FLOW_SECONDS), secure, FLOW_SECONDS) } });
 }
 
 async function callback(request, env, fetcher) {
@@ -95,7 +99,7 @@ async function callback(request, env, fetcher) {
   const issuerOk = claims && ['https://accounts.google.com', 'accounts.google.com'].includes(claims.iss);
   if (!issuerOk || claims.aud !== env.GOOGLE_CLIENT_ID || !(claims.exp > Date.now() / 1000) || claims.nonce !== flow.nonce || claims.email_verified !== true || !email) throw new HttpError(403, 'Google sign-in could not be verified.');
   if (!allowedEmails(env).includes(email)) throw new HttpError(403, 'This Google account does not have access.');
-  const headers = new Headers({ Location: '/', 'Cache-Control': 'no-store' });
+  const headers = new Headers({ Location: safeNext(flow.next) || '/', 'Cache-Control': 'no-store' });
   headers.append('Set-Cookie', cookie(names.session, await seal(env, 'session', { email }, SESSION_SECONDS), secure, SESSION_SECONDS));
   headers.append('Set-Cookie', cookie(names.flow, '', secure, 0));
   return new Response(null, { status: 302, headers });
@@ -115,7 +119,7 @@ export async function authRoutes(request, env, fetcher = fetch) {
   const { pathname } = new URL(request.url);
   if (!pathname.startsWith('/auth/')) return null;
   try {
-    if (pathname === '/auth/login' && request.method === 'GET') return await authenticate(request, env) ? new Response(null, { status: 302, headers: { Location: '/' } }) : await login(request, env);
+    if (pathname === '/auth/login' && request.method === 'GET') return await authenticate(request, env) ? new Response(null, { status: 302, headers: { Location: safeNext(new URL(request.url).searchParams.get('next')) || '/' } }) : await login(request, env);
     if (pathname === '/auth/callback' && request.method === 'GET') return await callback(request, env, fetcher);
     if (pathname === '/auth/logout') return logout(request);
   } catch (error) {
