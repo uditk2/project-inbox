@@ -25,6 +25,19 @@ npm run cf:deploy                         # prints https://project-inbox.<you>.w
 
 Keep `CREDENTIALS_KEY`. It encrypts the Resend keys stored in D1, and changing it makes them unreadable.
 
+## Deploy from GitHub
+
+`.github/workflows/deploy-cloudflare.yml` tests the code, applies the D1 migrations and deploys the Worker. Worker secrets such as `SESSION_SECRET` stay in Cloudflare and are not touched. Set these once in the repository (Settings, Secrets and variables, Actions):
+
+| Where | Name | Value |
+| --- | --- | --- |
+| Secret | `CLOUDFLARE_API_TOKEN` | A Cloudflare API token that can edit Workers and D1 |
+| Secret | `CLOUDFLARE_ACCOUNT_ID` | Your Cloudflare account id |
+| Variable | `CF_D1_DATABASE_ID` | The `database_id` of your D1 database (not secret) |
+| Variable | `CLOUDFLARE_DEPLOY` | `true` to deploy on every push to main |
+
+Until `CLOUDFLARE_DEPLOY` is `true`, pushes to main do not deploy, and you can still run the workflow by hand from the Actions tab. Turn it on only when main holds everything your live Worker runs, because a deploy replaces the whole Worker. The Worker name comes from `cloudflare/wrangler.example.jsonc`.
+
 ## Settings and secrets
 
 `cloudflare/.dev.vars.example` lists every setting. For local development, copy it to `cloudflare/.dev.vars` (git ignores it). In production each secret is set once with `wrangler secret put`, and nothing sensitive goes in a file.
