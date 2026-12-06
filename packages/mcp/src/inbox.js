@@ -1,61 +1,41 @@
-import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-
 const folders = ['inbox', 'sent', 'archive', 'trash'];
-const DEFAULT_URL = 'http://127.0.0.1:8787';
+const LOOPBACK = ['127.0.0.1', 'localhost', '[::1]'];
 
-export function localOrigin(value = 'http://127.0.0.1:8787') {
-  const url = new URL(value);
-  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('PROJECT_INBOX_URL must be a loopback HTTP origin, such as http://127.0.0.1:8787');
+// The hosted Project Inbox (a Cloudflare Worker): an https origin. Plain http is accepted only for localhost, so
+// the MCP can talk to `wrangler dev` while you work on the Worker. There is no local app to find any more.
+export function hostedOrigin(value) {
+  let url;
+  try { url = new URL(value); } catch { throw new Error('Set PROJECT_INBOX_URL to the https address of your hosted Project Inbox, such as https://project-inbox.example.workers.dev'); }
+  const scheme = url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK.includes(url.hostname));
+  if (!scheme || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('PROJECT_INBOX_URL must be an https origin with no path, such as https://project-inbox.example.workers.dev (http is accepted only for localhost)');
   }
   return url.origin;
 }
 
-// A hosted Project Inbox (Cloudflare Worker): https only, reached with an API token created on its Agent access page.
-export function remoteOrigin(value) {
-  const url = new URL(value);
-  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('PROJECT_INBOX_URL must be an https origin with no path, such as https://project-inbox.example.workers.dev');
-  }
-  return url.origin;
-}
-const loopback = value => { try { return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(value).hostname); } catch { return false; } };
-
-// The running app records its address here so the MCP can find it when it was started on a non-default port.
-export function discoveredUrl(dataDir = process.env.DATA_DIR || join(homedir(), '.project-inbox')) {
-  try {
-    const { url, pid } = JSON.parse(readFileSync(join(dataDir, 'server.json'), 'utf8'));
-    process.kill(pid, 0); // throws if the app is no longer running, so a stale file is ignored
-    return localOrigin(url);
-  } catch { return null; }
-}
-
-// Order: PROJECT_INBOX_URL (loopback http, or https with PROJECT_INBOX_TOKEN), then the running app's address, then the default port 8787.
+// Every request carries PROJECT_INBOX_TOKEN, a token from the hosted app's Agent access page.
 export class InboxClient {
-  constructor(value, request = fetch, discover = discoveredUrl, token = process.env.PROJECT_INBOX_TOKEN) {
-    this.remote = Boolean(value) && !loopback(value);
+  constructor(value, request = fetch, token = process.env.PROJECT_INBOX_TOKEN) {
     this.token = token || null;
-    this.configured = value ? (this.remote ? remoteOrigin(value) : localOrigin(value)) : null;
-    this.discover = discover;
     this.request = request;
+    try { this.origin = hostedOrigin(value); } catch (error) { this.origin = null; this.configError = error; }
   }
-  get origin() { return this.configured || this.discover() || localOrigin(DEFAULT_URL); }
 
   async api(path, body, method = body ? 'POST' : 'GET') {
+    if (this.configError) throw this.configError;
+    if (!this.token) throw new Error('Set PROJECT_INBOX_TOKEN to a token from the hosted Project Inbox Agent access page.');
     let response;
-    const origin = this.origin;
-    if (this.remote && !this.token) throw new Error('Set PROJECT_INBOX_TOKEN to a token from the hosted Project Inbox Agent access page.');
     try {
-      response = await this.request(`${origin}${path}`, {
+      response = await this.request(`${this.origin}${path}`, {
         method, redirect: 'error', signal: AbortSignal.timeout(60000),
-        headers: { Accept: 'application/json', ...(this.remote ? { Authorization: `Bearer ${this.token}` } : {}), ...(body ? { Origin: origin, 'Content-Type': 'application/json' } : {}) },
+        headers: { Accept: 'application/json', Authorization: `Bearer ${this.token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
         ...(body ? { body: JSON.stringify(body) } : {})
       });
-    } catch { throw new Error('Cannot connect to Project Inbox. Start Project Inbox (default port 8787), or set PROJECT_INBOX_URL.'); }
-    if (response.status === 401 && this.remote) throw new Error('The hosted Project Inbox rejected this token. Create a new one on its Agent access page.');
-    if (!response.ok) throw new Error(`Project Inbox request failed (${response.status}). Check the ${this.remote ? 'hosted' : 'local'} app.`);
+    } catch { throw new Error(`Cannot connect to Project Inbox at ${this.origin}. Check PROJECT_INBOX_URL and your network.`); }
+    if (response.status === 401) throw new Error('The hosted Project Inbox rejected this token. It may be revoked: create a new one on its Agent access page.');
+    // A 403 explains itself, for example which scope the token is missing.
+    if (response.status === 403) throw new Error((await response.json().catch(() => ({}))).error || 'The hosted Project Inbox refused this request.');
+    if (!response.ok) throw new Error(`Project Inbox request failed (${response.status}). Check the hosted app.`);
     return response.json();
   }
 

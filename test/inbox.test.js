@@ -1,32 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/app.js';
-import { openDatabase } from '../src/sqlite.js';
+import { openDatabase } from '../scripts/d1-sqlite.js';
+import { seal } from '../src/auth.js';
 import { accounts, normalizeReceived, validateSend, loadAccounts, insertMessage } from '../src/core.js';
 import {safeMessageHtml} from '../src/format.js';
-import {mkdtempSync,rmSync,mkdirSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
 const configured = [{id:'studio',name:'Studio',mailbox:'hello@studio.example',apiKey:'re_test_only',webhookSecret:`whsec_${Buffer.from('test-secret-with-enough-entropy').toString('base64')}`}];
+const BASE='https://inbox.example';
+const secrets={AUTH_MODE:'google',ALLOWED_EMAILS:'owner@example.com',SESSION_SECRET:'test-session-secret-with-32-or-more-chars',CREDENTIALS_KEY:'test-encryption-key-32-characters-long'};
+const COOKIE=`__Host-pi_session=${await seal(secrets,'session',{email:'owner@example.com'},3600)}`;
 async function fixture() {
   const DB = openDatabase(':memory:',new URL('../migrations/',import.meta.url));
-  const env = { DB, LOCAL_APP:'true', CREDENTIALS_KEY:'test-encryption-key-32-characters-long', MAIL_ACCOUNTS_JSON:JSON.stringify(configured) };
+  const env = { DB, ...secrets, MAIL_ACCOUNTS_JSON:JSON.stringify(configured) };
   return {env,close:()=>DB.close()};
 }
-function request(path,method='GET',body,cookie) {
-  return new Request(`http://localhost:8787${path}`,{method,headers:{Origin:'http://localhost:8787','Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},...(body?{body:JSON.stringify(body)}:{})});
+// Every request is a signed-in, same-origin one unless a test builds its own.
+function request(path,method='GET',body) {
+  return new Request(`${BASE}${path}`,{method,headers:{Origin:BASE,'Content-Type':'application/json',Cookie:COOKIE},...(body?{body:JSON.stringify(body)}:{})});
 }
-test('local-only host validation and same-origin writes block remote websites',async()=>{
-  const f=await fixture();try {
-    assert.equal((await worker.fetch(new Request('https://attacker.example/api/session'),f.env)).status,403);
-    assert.equal((await worker.fetch(request('/api/session'),{})).status,403);
-    const cross=new Request('http://localhost:8787/api/send',{method:'POST',headers:{Origin:'https://attacker.example','Content-Type':'application/json'},body:'{}'});
-    assert.equal((await worker.fetch(cross,f.env)).status,403);
-    const noOrigin=new Request('http://localhost:8787/api/accounts',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
-    assert.equal((await worker.fetch(noOrigin,f.env)).status,403);
-  }finally{f.close();}
-});
 test('account keys are encrypted, tamper-evident, and absent from session responses',async()=>{
   const f=await fixture();try {
     const cookie='';
@@ -101,7 +96,7 @@ test('encrypted accounts survive database reopen',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'project-inbox-test-'));
   const migrations=new URL('../migrations/',import.meta.url);
   let db=openDatabase(join(dir,'inbox.sqlite'),migrations);
-  const env={DB:db,LOCAL_APP:'true',CREDENTIALS_KEY:'persistent-test-key-32-characters-long'};
+  const env={DB:db,...secrets,CREDENTIALS_KEY:'persistent-test-key-32-characters-long'};
   try {
     assert.equal((await worker.fetch(request('/api/accounts','POST',{id:'persist',name:'Persist',mailbox:'hello@persist.example',apiKey:'re_persistence_test'}),env)).status,200);
     db.close();db=openDatabase(join(dir,'inbox.sqlite'),migrations);env.DB=db;
@@ -129,7 +124,7 @@ test('Trash restores messages and permanent deletion removes content without res
     assert.equal((await f.env.DB.prepare('SELECT count(*) AS n FROM deleted_messages').first()).n,1);
   }finally{f.close();}
 });
-test('feedback remains local and exports only explicitly entered text',async()=>{
+test('feedback exports only explicitly entered text',async()=>{
   const f=await fixture();try {
     const response=await worker.fetch(request('/api/feedback','POST',{message:'Please improve keyboard navigation.'}),f.env);
     assert.equal(response.status,200);
@@ -141,7 +136,7 @@ test('feedback remains local and exports only explicitly entered text',async()=>
   }finally{f.close();}
 });
 
-test('task calendar stores, upserts, filters and validates tasks locally',async()=>{
+test('task calendar stores, upserts, filters and validates tasks',async()=>{
   const f=await fixture();try {
     const base={task_date:'2026-10-25',project:'studio',kind:'listing',title:'Paizix submission',destination:'paizix.com',status:'sent',external_ref:'paizix-1'};
     const created=await worker.fetch(request('/api/tasks','POST',base),f.env);assert.equal(created.status,201);
@@ -160,13 +155,13 @@ test('task calendar stores, upserts, filters and validates tasks locally',async(
     for(const bad of [{...base,task_date:'2026-02-30'},{...base,title:'  '},{...base,result_url:'javascript:alert(1)'},{...base,project:'Bad Project'},{...base,kind:'spam'}])
       assert.equal((await worker.fetch(request('/api/tasks','POST',bad),f.env)).status,400);
     assert.equal((await worker.fetch(request('/api/tasks?from=nope'),f.env)).status,400);
-    const cross=new Request('http://localhost:8787/api/tasks',{method:'POST',headers:{Origin:'https://attacker.example','Content-Type':'application/json'},body:JSON.stringify(base)});
+    const cross=new Request(`${BASE}/api/tasks`,{method:'POST',headers:{Origin:'https://attacker.example','Content-Type':'application/json',Cookie:COOKIE},body:JSON.stringify(base)});
     assert.equal((await worker.fetch(cross,f.env)).status,403);
   }finally{f.close();}
 });
 
-test('schedules are saved, updated in place and validated; Codex scan reads only schedule fields',async()=>{
-  const f=await fixture();const home=mkdtempSync(join(tmpdir(),'codex-'));try {
+test('schedules are saved, updated in place and validated',async()=>{
+  const f=await fixture();try {
     const claude={source:'claude',external_id:'trig_1',name:'News queue',cadence_type:'cron',cadence:'CRON_TZ=Asia/Calcutta 0 9 * * *'};
     assert.equal((await worker.fetch(request('/api/schedules','POST',{schedules:[claude]}),f.env)).status,201);
     await worker.fetch(request('/api/schedules','POST',{...claude,name:'News queue v2',enabled:false}),f.env);
@@ -174,20 +169,7 @@ test('schedules are saved, updated in place and validated; Codex scan reads only
     assert.equal(list.schedules.length,1);assert.equal(list.schedules[0].name,'News queue v2');assert.equal(list.schedules[0].enabled,false);
     for(const bad of [{...claude,source:'unknown'},{...claude,cadence_type:'weird'},{...claude,cadence:'; DROP TABLE'},{...claude,cadence:'FREQ=DAILY',cadence_type:'cron'},{...claude,name:' '},{...claude,starts_at:'nope'}])
       assert.equal((await worker.fetch(request('/api/schedules','POST',bad),f.env)).status,400);
-    // Codex scan: schedule fields only; the prompt, even a multi-line one containing field-like lines, is never read
-    mkdirSync(join(home,'automations','daily-post'),{recursive:true});mkdirSync(join(home,'automations','broken'),{recursive:true});
-    writeFileSync(join(home,'automations','daily-post','automation.toml'),['id = "daily-post"','name = "Daily post"','prompt = """','name = "injected"','secret instructions','"""','status = "PAUSED"','rrule = "FREQ=DAILY;BYHOUR=10;BYMINUTE=0"','created_at = 1791046480768','[target]','name = "not-this-one"',''].join('\n'));
-    writeFileSync(join(home,'automations','broken','automation.toml'),'id = "broken"\n');
-    const env={...f.env,CODEX_HOME:home};
-    assert.equal((await worker.fetch(request('/api/schedules/scan','POST',{sources:['gmail']}),env)).status,400);
-    const scan=await (await worker.fetch(request('/api/schedules/scan','POST',{sources:['codex']}),env)).json();
-    assert.deepEqual([scan.found,scan.imported],[true,1]);
-    const codex=(await (await worker.fetch(request('/api/schedules'),f.env)).json()).schedules.find(s=>s.source==='codex');
-    assert.equal(codex.name,'Daily post');assert.equal(codex.enabled,false);assert.equal(codex.cadence,'FREQ=DAILY;BYHOUR=10;BYMINUTE=0');
-    assert.ok(!JSON.stringify(codex).includes('secret instructions'));
-    const missing=await (await worker.fetch(request('/api/schedules/scan','POST',{sources:['codex']}),{...f.env,CODEX_HOME:join(home,'nope')})).json();
-    assert.deepEqual([missing.found,missing.imported],[false,0]);
-  }finally{rmSync(home,{recursive:true,force:true});f.close();}
+  }finally{f.close();}
 });
 test('recurrence expands daily, hourly, weekly, once-only and cron schedules into calendar days',async()=>{
   const R=await import('../public/calendar/recurrence.js');
@@ -244,65 +226,6 @@ test('calendar helpers: month grid, CSV backfill and grouping stay pure and pred
   assert.throws(()=>postLogToTasks('a,b\n1,2','x'),/post-log/);
 });
 
-test('setup adds the MCP server to a desktop config without touching other entries', async () => {
-  const { withServer, desktopConfigPath } = await import('../src/setup.js');
-  const added = JSON.parse(withServer('{"theme":"dark","mcpServers":{"other":{"command":"x"}}}'));
-  assert.deepEqual(added.mcpServers['project-inbox'], { command: 'npx', args: ['--yes', 'project-inbox-mcp'] });
-  assert.equal(added.mcpServers.other.command, 'x');
-  assert.equal(added.theme, 'dark');
-  assert.ok(JSON.parse(withServer('')).mcpServers['project-inbox']);
-  assert.equal(withServer(JSON.stringify(added)), null);
-  assert.throws(() => withServer('[]'));
-  assert.throws(() => withServer('{"mcpServers":[]}'));
-  assert.throws(() => withServer('not json'));
-  assert.match(desktopConfigPath({ platform: 'darwin', home: '/h' }), /Library[\\/]Application Support[\\/]Claude/);
-  assert.match(desktopConfigPath({ platform: 'win32', home: '/h', env: { APPDATA: '/a' } }), /Claude[\\/]claude_desktop_config\.json$/);
-});
-
-test('setup registers each tool once, asks first, and reports what it did', async () => {
-  const { runSetup } = await import('../src/setup.js');
-  const { mkdtempSync, readFileSync, existsSync, writeFileSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const dir = mkdtempSync(join(tmpdir(), 'pi-setup-'));
-  const desktop = join(dir, 'claude_desktop_config.json');
-  writeFileSync(desktop, '{"mcpServers":{"keep":{"command":"y"}}}');
-  const calls = [];
-  const exec = async (bin, args) => {
-    calls.push([bin, ...args].join(' '));
-    if (bin === 'codex') throw Object.assign(new Error('not installed'), { code: 'ENOENT' });
-    return { stdout: args[0] === 'mcp' && args[1] === 'list' ? 'other: npx x' : 'ok' };
-  };
-  const asked = [];
-  const log = () => {};
-  let results = await runSetup({ exec, files: { desktop }, log, ask: async q => { asked.push(q); return !q.includes('Desktop'); } });
-  assert.deepEqual(results, { 'Claude Code': 'added', Codex: 'missing', 'Claude Desktop': 'skipped' });
-  assert.ok(calls.includes('claude mcp add --scope user project-inbox -- npx --yes project-inbox-mcp'));
-  assert.ok(!existsSync(`${desktop}.bak`));
-  results = await runSetup({ yes: true, exec, files: { desktop }, log, ask: async () => { throw new Error('should not ask'); } });
-  assert.equal(results['Claude Desktop'], 'added');
-  const saved = JSON.parse(readFileSync(desktop, 'utf8'));
-  assert.ok(saved.mcpServers['project-inbox'] && saved.mcpServers.keep);
-  assert.ok(existsSync(`${desktop}.bak`));
-  results = await runSetup({ yes: true, exec, files: { desktop }, log });
-  assert.equal(results['Claude Desktop'], 'done');
-  const listed = async (bin, args) => ({ stdout: args[1] === 'list' ? 'project-inbox: npx --yes project-inbox-mcp' : '' });
-  assert.equal((await runSetup({ yes: true, exec: listed, files: { desktop }, log }))['Claude Code'], 'done');
-});
-
-test('setup can be limited to chosen tools', async () => {
-  const { runSetup, parseTargets } = await import('../src/setup.js');
-  assert.equal(parseTargets(''), null);
-  assert.deepEqual(parseTargets('codex'), ['codex']);
-  assert.deepEqual(parseTargets('claude').sort(), ['claude-code', 'claude-desktop']);
-  assert.equal(parseTargets('all').length, 3);
-  assert.throws(() => parseTargets('cursor'), /Unknown tool/);
-  const calls = [];
-  const exec = async (bin, args) => { calls.push(bin); return { stdout: '' }; };
-  const results = await runSetup({ only: ['codex'], exec, log: () => {}, files: { desktop: '/nonexistent/dir/x.json' }, ask: async () => { throw new Error('should not ask'); } });
-  assert.deepEqual(results, { Codex: 'added' });
-  assert.ok(calls.every(bin => bin === 'codex'));
-});
 test('attachments are validated, sent to Resend, and kept off drafts and message records',async()=>{
   const f=await fixture();const originalFetch=globalThis.fetch;let sent;
   globalThis.fetch=async(url,options)=>{if(options?.method==='POST'){sent=JSON.parse(options.body);return Response.json({id:'att-1'});}return Response.json({});};

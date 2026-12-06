@@ -1,40 +1,26 @@
 {
   "name": "project-inbox",
-  "version": "0.3.0",
-  "description": "Lightweight open source email client with a local unified inbox for multiple Resend accounts.",
+  "version": "0.4.0",
+  "description": "Lightweight email client and task calendar for multiple Resend accounts, hosted on Cloudflare Workers with D1 and Google sign-in.",
   "license": "MIT",
   "type": "module",
-  "bin": {
-    "project-inbox": "bin/cli.js"
-  },
   "engines": {
     "node": ">=22.16"
   },
-  "files": [
-    "bin",
-    "src",
-    "public",
-    "migrations",
-    "README.md",
-    "LICENSE"
-  ],
   "keywords": [
     "email-client",
     "unified-inbox",
     "resend",
-    "self-hosted",
+    "cloudflare-workers",
+    "d1",
     "webmail",
     "open-source",
     "multiple-accounts",
-    "local-first"
+    "mcp"
   ],
   "scripts": {
-    "start": "node bin/cli.js",
-    "dev": "node bin/cli.js --no-open",
-    "demo": "node bin/cli.js --demo",
     "test": "node --test",
     "check": "node scripts/check.mjs",
-    "build": "npm pack --dry-run",
     "cf:dev": "wrangler dev -c cloudflare/wrangler.jsonc",
     "cf:migrate": "wrangler d1 migrations apply project-inbox --remote -c cloudflare/wrangler.jsonc",
     "cf:deploy": "wrangler deploy -c cloudflare/wrangler.jsonc"
@@ -52,5 +38,6 @@
   },
   "devDependencies": {
     "wrangler": "^4.165.0"
-  }
+  },
+  "private": true
 }

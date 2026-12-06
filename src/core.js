@@ -42,11 +42,6 @@ export function address(value) {
   const text = String(value || '').trim();
   return (text.match(/<([^<>]+)>$/)?.[1] || text).toLowerCase();
 }
-export function localRequest(request, env) {
-  const host = new URL(request.url).hostname;
-  if (env.LOCAL_APP !== 'true' || !['localhost','127.0.0.1','[::1]'].includes(host)) throw new HttpError(403,'This app is available only on this computer.');
-  return {email:'Local workspace',demo:env.LOCAL_DEMO==='true'};
-}
 const providerSlots = new Map();
 export async function resend(account, path, init = {}, fetcher = fetch) {
   const now=Date.now();
@@ -137,6 +132,3 @@ export function insertMessage(db, message) {
 }
 export function publicAccount(a) { return { id: a.id, name: a.name || a.id, mailbox: a.mailbox }; }
 export const json = (data, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
-export function denyDemo(user, what) {
-  if (user.demo) throw new HttpError(403, `Demo mode cannot ${what}`);
-}

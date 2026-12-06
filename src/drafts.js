@@ -38,7 +38,6 @@ export async function drafts(request, env, configured, user) {
   if (!row) throw new HttpError(404,'Draft not found');
   if (!match[2] && request.method === 'GET') return json(view(row));
   if (match[2] && request.method === 'POST') {
-    if (user.demo) throw new HttpError(403,'Demo mode cannot send real email');
     if (row.sent_id) return json({id:row.sent_id});
     const response = await send(new Request(request.url,{method:'POST',headers:{'Content-Type':'application/json'},body:row.payload}),env,configured);
     if (!response.ok) return response;

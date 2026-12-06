@@ -1,7 +1,7 @@
 {
   "name": "project-inbox-mcp",
-  "version": "0.3.0",
-  "description": "Local MCP server for monitoring multiple Resend accounts through Project Inbox, without sharing API keys with agents.",
+  "version": "0.4.0",
+  "description": "MCP server for a hosted Project Inbox: monitor and send mail across Resend accounts and keep a task calendar, without sharing API keys with agents.",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -35,7 +35,7 @@
     "resend",
     "email",
     "unified-inbox",
-    "local-first"
+    "cloudflare"
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

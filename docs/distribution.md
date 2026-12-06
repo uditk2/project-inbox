@@ -1,5 +1,7 @@
 # Distribution plan
 
+> Historical note: this was written for the local `npx` app, which was removed in 0.4.0. The product is now the hosted Cloudflare Worker.
+
 Status: launch drafts only, no community posts submitted.
 
 Primary positioning: an open source email client with a local unified inbox for multiple Resend accounts. Audience: developers and independent builders who already use Resend for project domains. This is not a general Gmail/Outlook client or a hosted email provider.

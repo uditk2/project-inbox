@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/app.js';
-import { openDatabase } from '../src/sqlite.js';
+import { openDatabase } from '../scripts/d1-sqlite.js';
 import { seal } from '../src/auth.js';
 
 const BASE = 'https://inbox.example.workers.dev';
@@ -100,8 +100,11 @@ test('agent tokens: created by a signed-in person, shown once, stored hashed, us
   const asAgent = await worker.fetch(get('/api/session', { Authorization: `Bearer ${token}` }), e);
   assert.equal(asAgent.status, 200);
   assert.match((await asAgent.json()).email, /^Agent: Claude on my Mac$/);
-  // A token can write without an Origin header, but cannot manage tokens.
-  assert.equal((await worker.fetch(send('/api/feedback', 'POST', { message: 'from agent' }, { Authorization: `Bearer ${token}` }), e)).status, 200);
+  // A token can write without an Origin header, but cannot manage tokens, accounts or feedback.
+  const task = { task_date: '2026-12-06', title: 'From an agent', project: 'slayfit' };
+  assert.equal((await worker.fetch(send('/api/tasks', 'POST', task, { Authorization: `Bearer ${token}` }), e)).status, 201);
+  assert.equal((await worker.fetch(send('/api/feedback', 'POST', { message: 'from agent' }, { Authorization: `Bearer ${token}` }), e)).status, 403);
+  assert.equal((await worker.fetch(send('/api/accounts', 'POST', { id: 'x', name: 'X', mailbox: 'x@example.com', apiKey: 're_x' }, { Authorization: `Bearer ${token}` }), e)).status, 403);
   assert.equal((await worker.fetch(send('/api/tokens', 'POST', { name: 'x' }, { Authorization: `Bearer ${token}` }), e)).status, 403);
   // A bad bearer never falls back to a valid cookie.
   assert.equal((await worker.fetch(get('/api/session', { Authorization: 'Bearer pi_wrong_wrong_wrong_wrong', Cookie: cookie }), e)).status, 401);
@@ -126,4 +129,45 @@ test('sign out clears the session cookie and needs a same-origin request', async
   const response = await worker.fetch(send('/auth/logout', 'POST', {}, { Cookie: cookie, Origin: BASE }), e);
   assert.equal(response.status, 303);
   assert.match(response.headers.get('Set-Cookie'), /^__Host-pi_session=; .*Max-Age=0/);
+});
+
+test('token scopes limit what an agent can read and write; older tokens keep full access', async () => {
+  const e = env(); const cookie = await sessionCookie(e);
+  const person = { Cookie: cookie, Origin: BASE };
+  const create = async body => worker.fetch(send('/api/tokens', 'POST', body, person), e);
+  const reader = await (await create({ name: 'Reader', scopes: ['mail:read', 'tasks:read'] })).json();
+  assert.deepEqual(reader.scopes, ['mail:read', 'tasks:read']);
+  const as = (token, path, method = 'GET', body) => worker.fetch(body === undefined ? new Request(`${BASE}${path}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } }) : send(path, method, body, { Authorization: `Bearer ${token}` }), e);
+  assert.equal((await as(reader.token, '/api/tasks')).status, 200);
+  assert.equal((await as(reader.token, '/api/schedules')).status, 200);
+  assert.equal((await as(reader.token, '/api/messages')).status, 200);
+  assert.equal((await as(reader.token, '/api/drafts')).status, 200);
+  const blocked = await as(reader.token, '/api/tasks', 'POST', { task_date: '2026-12-06', title: 'No' });
+  assert.equal(blocked.status, 403); assert.match((await blocked.json()).error, /tasks:write/);
+  assert.equal((await as(reader.token, '/api/drafts', 'POST', { accountId: 'a', to: ['b@example.com'], subject: 's', text: 't' })).status, 403);
+  assert.equal((await as(reader.token, '/api/send', 'POST', {})).status, 403);
+  assert.equal((await as(reader.token, '/api/schedules', 'POST', { schedules: [] })).status, 403);
+  assert.equal((await as(reader.token, '/api/session')).status, 200);
+  // Permanent deletion is for people only, whatever the scopes.
+  const fullToken = await (await create({ name: 'Everything' })).json();
+  assert.equal((await as(fullToken.token, '/api/messages/x%3Ain%3A1', 'DELETE', { confirm: true })).status, 403);
+
+  const writer = await (await create({ name: 'Writer', scopes: ['tasks:write'] })).json();
+  assert.equal((await as(writer.token, '/api/tasks', 'POST', { task_date: '2026-12-06', title: 'Yes' })).status, 201);
+  assert.equal((await as(writer.token, '/api/tasks')).status, 403);
+  assert.equal((await as(writer.token, '/api/messages')).status, 403);
+
+  // No scopes given means the full set. Unknown or empty scopes are refused.
+  const full = await (await create({ name: 'Full' })).json();
+  assert.deepEqual(full.scopes, ['mail:read', 'mail:write', 'tasks:read', 'tasks:write']);
+  for (const scopes of [[], ['admin'], 'tasks:read', ['tasks:read', 'tokens:write']]) assert.equal((await create({ name: 'Bad', scopes })).status, 400);
+  const listed = await (await worker.fetch(get('/api/tokens', { Cookie: cookie }), e)).json();
+  assert.deepEqual(listed.tokens.find(t => t.name === 'Reader').scopes, ['mail:read', 'tasks:read']);
+
+  // A token stored before scopes existed gets the full set from the migration default.
+  const legacy = 'pi_legacy_token_created_before_scopes_exist';
+  const { hash } = await import('../src/core.js');
+  await e.DB.prepare('INSERT INTO api_tokens (id,name,token_hash,created_at) VALUES (?,?,?,?)').bind('legacy-1', 'Old', await hash(legacy), new Date().toISOString()).run();
+  assert.equal((await as(legacy, '/api/tasks')).status, 200);
+  assert.equal((await as(legacy, '/api/messages')).status, 200);
 });

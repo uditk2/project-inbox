@@ -6,14 +6,15 @@ import { schedules } from './schedules.js';
 import { authRoutes, authenticate, hosted, signInPage, tokens } from './auth.js';
 import { oauthRoutes } from './oauth.js';
 import { mcpRoute } from './remote-mcp.js';
-import { localRequest, HttpError, json, normalizeReceived, normalizeSent, publicAccount, resend, loadAccounts, encryptCredentials, validEmail } from './core.js';
+import { checkScope } from './scopes.js';
+import { HttpError, json, normalizeReceived, normalizeSent, publicAccount, resend, loadAccounts, encryptCredentials, validEmail } from './core.js';
 
 const messageColumns = 'id,account_id,direction,sender,recipients,subject,substr(body_text,1,180) AS preview,received_at,is_read,archived,trashed,status';
 
 async function api(request, env, user) {
   const url = new URL(request.url);
   const configured = await loadAccounts(env);
-  if (url.pathname === '/api/session' && request.method === 'GET') return json({ email: user.email, demo: user.demo, accounts: configured.map(publicAccount), settingsAvailable:true, hosted:Boolean(user.via) });
+  if (url.pathname === '/api/session' && request.method === 'GET') return json({ email: user.email, demo: false, accounts: configured.map(publicAccount), settingsAvailable:true, hosted:true, ...(user.scopes ? {scopes:user.scopes} : {}) });
   if (!env.DB) throw new HttpError(503, 'Database is not configured');
   if (url.pathname === '/api/drafts' || url.pathname.startsWith('/api/drafts/')) {
     const response = await drafts(request,env,configured,user);
@@ -35,7 +36,6 @@ async function api(request, env, user) {
     return new Response(JSON.stringify(result.results,null,2),{headers:{'Content-Type':'application/json','Content-Disposition':'attachment; filename="project-inbox-feedback.json"','Cache-Control':'no-store'}});
   }
   if (url.pathname === '/api/accounts' && request.method === 'POST') {
-    if (user.demo) throw new HttpError(403,'Demo mode cannot save real credentials');
     const input = await request.json();
     if (!/^[a-z0-9-]{1,48}$/.test(input.id || '') || typeof input.name!=='string' || !input.name.trim() || input.name.length>100 || /[\r\n<>]/.test(input.name) || !validEmail(input.mailbox)) throw new HttpError(400,'Enter an account ID, name, and valid mailbox address');
     const previous = configured.find(a=>a.id===input.id);
@@ -46,7 +46,6 @@ async function api(request, env, user) {
     return json({account:publicAccount(input)});
   }
   if (url.pathname === '/api/sync' && request.method === 'POST') {
-    if (user.demo) return json({ synced: 0, hasMore:false });
     const input = await request.json();
     const account = configured.find(a=>a.id===input.accountId);
     if (!account) throw new HttpError(400,'Choose a configured account');
@@ -101,7 +100,6 @@ async function api(request, env, user) {
     }
   }
   if (url.pathname === '/api/send' && request.method === 'POST') {
-    if (user.demo) throw new HttpError(403, 'Demo mode cannot send real email');
     return send(request,env,configured);
   }
   const attachment = url.pathname.match(/^\/api\/attachments\/([^/]+)\/([^/]+)$/);
@@ -119,12 +117,12 @@ async function api(request, env, user) {
   throw new HttpError(404, 'Not found');
 }
 
-const secured = (response, isHosted) => {
+const secured = (response) => {
   const headers = new Headers(response.headers);
   headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self' about:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
   headers.set('X-Content-Type-Options','nosniff');
   headers.set('Referrer-Policy','no-referrer');
-  if (isHosted) headers.set('Strict-Transport-Security','max-age=31536000');
+  headers.set('Strict-Transport-Security','max-age=31536000');
   return new Response(response.body,{status:response.status,headers});
 };
 
@@ -133,26 +131,24 @@ export default {
     try {
       const url = new URL(request.url);
       if (url.pathname === '/health') return json({ status: 'ok', app: 'project-inbox' });
-      // Hosted on Cloudflare (AUTH_MODE=google): Google sign-in for people, API tokens for agents.
-      // Anything else is the local app, which only answers on this computer.
-      const remote = hosted(env);
-      if (remote) { const auth = await authRoutes(request,env); if (auth) return secured(auth,true); }
+      // Google sign-in for people (AUTH_MODE=google), API tokens and OAuth for agents. Without it nothing is served.
+      if (!hosted(env)) throw new HttpError(403,'Sign-in is not configured: set AUTH_MODE=google.');
+      const auth = await authRoutes(request,env); if (auth) return secured(auth);
       // Remote MCP for claude.ai and other agents: its own OAuth, separate from the browser session and from agent tokens.
-      if (remote) {
-        const oauth = await oauthRoutes(request,env); if (oauth) return secured(oauth,true);
-        const mcp = await mcpRoute(request,env,user => async (path,body) => {
-          const init = body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
-          const response = await api(new Request(new URL(path,request.url),init),env,user);
-          if (!response.ok) throw new HttpError(response.status,(await response.json().catch(()=>({}))).error || 'Request failed');
-          return response.json();
-        });
-        if (mcp) return secured(mcp,true);
-      }
-      const user = remote ? await authenticate(request,env) : localRequest(request,env);
-      if (!user) return url.pathname.startsWith('/api/') ? json({error:'Sign in required'},401) : secured(signInPage(),true);
+      const oauth = await oauthRoutes(request,env); if (oauth) return secured(oauth);
+      const mcp = await mcpRoute(request,env,user => async (path,body,method = body === undefined ? 'GET' : 'POST') => {
+        const init = body === undefined ? {method} : {method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
+        const response = await api(new Request(new URL(path,request.url),init),env,user);
+        if (!response.ok) throw new HttpError(response.status,(await response.json().catch(()=>({}))).error || 'Request failed');
+        return response.json();
+      });
+      if (mcp) return secured(mcp);
+      const user = await authenticate(request,env);
+      if (!user) return url.pathname.startsWith('/api/') ? json({error:'Sign in required'},401) : secured(signInPage());
       if (url.pathname.startsWith('/api/')) {
+        checkScope(user,request.method,url.pathname);
         if (!['GET','HEAD'].includes(request.method)) {
-          // Tokens are not sent by browsers on their own, so only cookie and local requests need the same-origin check.
+          // Tokens are not sent by browsers on their own, so only cookie requests need the same-origin check.
           if (user.via !== 'token' && request.headers.get('Origin') !== url.origin) throw new HttpError(403,'Same-origin JSON request required');
           if (!request.headers.get('Content-Type')?.startsWith('application/json')) throw new HttpError(403,'Same-origin JSON request required');
           // Sending and drafting may carry inline attachments; everything else stays small.
@@ -161,7 +157,7 @@ export default {
         }
         return await api(request,env,user);
       }
-      return secured(await env.ASSETS.fetch(request),remote);
+      return secured(await env.ASSETS.fetch(request));
     } catch (e) {
       if (e instanceof SyntaxError) return json({error:'Invalid JSON configuration or request'},400);
       return json({error:e instanceof HttpError ? e.message : 'Request could not be completed. Check server configuration.'},e instanceof HttpError ? e.status : 500);

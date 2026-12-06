@@ -11,7 +11,7 @@ AUTH_MODE=google
 ALLOWED_EMAILS=you@example.com
 
 # From Google Cloud Console > APIs & Services > Credentials > OAuth client ID (Web application).
-# Authorized redirect URI: https://<your-worker-url>/auth/callback (local: http://127.0.0.1:8787/auth/callback)
+# Authorized redirect URI: https://<your-worker-url>/auth/callback (wrangler dev: http://127.0.0.1:8787/auth/callback)
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 
@@ -20,5 +20,4 @@ SESSION_SECRET=
 
 # Encrypts the Resend API keys stored in the database. 32+ random characters, a different value:
 # openssl rand -base64 48. Keep a backup. Changing it makes saved Resend keys unreadable.
-# To reuse accounts from the local app, use the contents of ~/.project-inbox/credentials.key.
 CREDENTIALS_KEY=
