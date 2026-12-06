@@ -1,23 +1,15 @@
 # Releasing
 
-The public GitHub source can be run before the npm registry package is published:
+## The Worker
 
-```sh
-npx --yes github:uditk2/project-inbox
-```
+Merging to main deploys the hosted Worker through `.github/workflows/deploy-cloudflare.yml`, once the repository variable `CLOUDFLARE_DEPLOY` is `true`. The workflow checks and tests the code, applies the D1 migrations, then deploys. Open a pull request, let the checks pass, and merge. Do not deploy by hand, and never commit `cloudflare/wrangler.jsonc` or any secret. The repository holds only the sample files. See [cloudflare/README.md](../cloudflare/README.md).
 
-## First npm release
+## The MCP package
 
-1. Sign in with `npm login` and verify with `npm whoami`. Complete security-key or OTP checks yourself. Never put tokens in chat or source code.
-2. Confirm the package name is available with `npm view project-inbox` (404 means unclaimed, not guaranteed reservable).
-3. Run checks, tests, and `npm pack --dry-run`. Inspect the exact file list for secrets and private data.
-4. Publish the initial version with `npm publish --access public`. npm may require a security key or one-time password.
-5. In the package's npm settings, add a GitHub Actions trusted publisher: user `uditk2`, repository `project-inbox`, workflow `publish.yml`, environment `npm`. Allow direct publication for this workflow. This grants publishing authority, so the account owner must approve it.
+`project-inbox-mcp` is the only package published to npm. Update its version in `packages/mcp/package.json` and its lockfile, commit to main, then publish the matching GitHub release, or run the `publish-mcp.yml` workflow by hand (it uses `scripts/publish-release.mjs`). It publishes with npm trusted publishing (OIDC and provenance), without a long-lived npm token. Complete security-key or OTP checks yourself, and never put tokens in chat or source code.
 
-## Following releases
+npm versions are immutable, so normal pushes run CI without publishing.
 
-Update the package version and lockfile, commit to main, then publish the matching GitHub release. The workflow runs checks and publishes with OIDC and provenance, without a long-lived npm token. A manual workflow dispatch also works for an unpublished version.
-
-Publishing is intentionally a release action rather than every push to main. npm versions are immutable; normal pushes run CI without publishing another package version.
+The root `project-inbox` package is private. Versions up to 0.3.0 on npm are the old local app. Deprecate them with `npm deprecate "project-inbox@<=0.3.0" "The local app was removed. Use the hosted Worker."` when you are ready, which needs your npm login.
 
 [npm trusted publishing documentation](https://docs.npmjs.com/trusted-publishers/)

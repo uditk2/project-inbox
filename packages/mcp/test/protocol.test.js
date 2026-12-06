@@ -4,13 +4,15 @@ import {createServer} from 'node:http';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import app from '../../../src/app.js';
-import {openDatabase} from '../../../src/sqlite.js';
-import {insertMessage} from '../../../src/core.js';
+import {openDatabase} from '../../../scripts/d1-sqlite.js';
+import {insertMessage,hash} from '../../../src/core.js';
 import {fileURLToPath} from 'node:url';
 
-test('MCP handshake and sixteen tools work through real local APIs; draft retries send once',async()=>{
+test('MCP handshake and sixteen tools work through the hosted app with a token; draft retries send once',async()=>{
   const DB=openDatabase(':memory:',new URL('../../../migrations/',import.meta.url));
-  const env={DB,LOCAL_APP:'true',MAIL_ACCOUNTS_JSON:JSON.stringify([{id:'test',name:'Test project',mailbox:'hello@example.com',apiKey:'re_test_key_not_for_agents'}])};
+  const token='pi_protocol_test_token_long_enough_abcdef';
+  await DB.prepare('INSERT INTO api_tokens (id,name,token_hash,created_at) VALUES (?,?,?,?)').bind('t1','Protocol test',await hash(token),new Date().toISOString()).run();
+  const env={DB,AUTH_MODE:'google',ALLOWED_EMAILS:'owner@example.com',SESSION_SECRET:'test-session-secret-with-32-or-more-chars',CREDENTIALS_KEY:'test-encryption-key-32-characters-long',MAIL_ACCOUNTS_JSON:JSON.stringify([{id:'test',name:'Test project',mailbox:'hello@example.com',apiKey:'re_test_key_not_for_agents'}])};
   await insertMessage(DB,{id:'test:in:original',account_id:'test',provider_id:'original',direction:'inbound',sender:'reader@example.com',recipients:'["hello@example.com"]',subject:'Hello',body_text:'This is a test message.',body_loaded:1,message_id:'<original@example.com>',received_at:new Date().toISOString()}).run();
   const originalFetch=globalThis.fetch;let sends=0;let sentPayload;
   globalThis.fetch=async(url,options)=>{
@@ -26,7 +28,7 @@ test('MCP handshake and sixteen tools work through real local APIs; draft retrie
     } catch {res.writeHead(500);res.end();}
   });
   await new Promise(resolve=>http.listen(0,'127.0.0.1',resolve));
-  const transport=new StdioClientTransport({command:process.execPath,args:[fileURLToPath(new URL('../bin/cli.js',import.meta.url))],env:{...process.env,PROJECT_INBOX_URL:`http://127.0.0.1:${http.address().port}`},stderr:'pipe'});
+  const transport=new StdioClientTransport({command:process.execPath,args:[fileURLToPath(new URL('../bin/cli.js',import.meta.url))],env:{...process.env,PROJECT_INBOX_URL:`http://127.0.0.1:${http.address().port}`,PROJECT_INBOX_TOKEN:token},stderr:'pipe'});
   const client=new Client({name:'project-inbox-test',version:'1.0.0'});
   const call=async(name,args={})=>{
     const result=await client.callTool({name,arguments:args});assert.equal(result.isError,undefined,JSON.stringify(result));

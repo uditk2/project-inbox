@@ -1,6 +1,6 @@
 {
   // Sample config. Copy it to cloudflare/wrangler.jsonc (which git ignores) and put your own database_id in it.
-  // Hosted Project Inbox on Cloudflare. The local `npx project-inbox` app does not use this folder.
+  // Hosted Project Inbox on Cloudflare.
   "name": "project-inbox",
   "main": "../src/app.js",
   "compatibility_date": "2026-11-01",

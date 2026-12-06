@@ -11,7 +11,8 @@ const walk = dir => {
     else if (path.endsWith('.js')) files.push(path);
   }
 };
-['bin', 'src', 'public'].forEach(walk);
+['src', 'public', 'scripts', 'packages/mcp/bin', 'packages/mcp/src'].forEach(walk);
+for (const file of ['cloudflare/import-tasks.mjs']) files.push(file);
 let failed = false;
 for (const file of files) {
   const result = spawnSync(process.execPath, ['--check', file], {encoding:'utf8'});

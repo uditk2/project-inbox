@@ -2,6 +2,7 @@
 // People sign in with Google and get a signed session cookie. Agents (the MCP server) use API tokens
 // that a signed-in person creates. The local npx app never loads any of this: it has no sign-in by design.
 import { HttpError, json, hash } from './core.js';
+import { SCOPES, parseScopes } from './scopes.js';
 
 const encoder = new TextEncoder();
 const SESSION_SECONDS = 7 * 24 * 3600;
@@ -13,7 +14,7 @@ const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
 const b64 = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64 = text => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 
-export const hosted = env => env.LOCAL_APP !== 'true' && env.AUTH_MODE === 'google';
+export const hosted = env => env.AUTH_MODE === 'google';
 export const allowedEmails = env => String(env.ALLOWED_EMAILS || '').split(',').map(v => v.trim().toLowerCase()).filter(Boolean);
 
 async function signingKey(env) {
@@ -135,16 +136,16 @@ export async function authenticate(request, env) {
   if (header !== null) {
     const token = header.match(/^Bearer (pi_[A-Za-z0-9_-]{20,128})$/)?.[1];
     if (!token || !env.DB) return null;
-    const row = await env.DB.prepare('SELECT id,name,last_used_at FROM api_tokens WHERE token_hash=? AND revoked_at IS NULL').bind(await hash(token)).first();
+    const row = await env.DB.prepare('SELECT id,name,scopes,last_used_at FROM api_tokens WHERE token_hash=? AND revoked_at IS NULL').bind(await hash(token)).first();
     if (!row) return null;
     const now = Date.now();
     if (!row.last_used_at || Date.parse(row.last_used_at) < now - 3600000) await env.DB.prepare('UPDATE api_tokens SET last_used_at=? WHERE id=?').bind(new Date(now).toISOString(), row.id).run();
-    return { email: `Agent: ${row.name}`, demo: false, via: 'token' };
+    return { email: `Agent: ${row.name}`, via: 'token', scopes: parseScopes(row.scopes) };
   }
   const session = await unseal(env, 'session', readCookies(request)[cookieNames(isSecure(request)).session]);
   // The allow list is checked on every request, so removing an address ends its sessions immediately.
   if (!session || !allowedEmails(env).includes(session.email)) return null;
-  return { email: session.email, demo: false, via: 'session' };
+  return { email: session.email, via: 'session' };
 }
 
 // /api/tokens: list, create and revoke agent tokens. Only a signed-in person may do this, never a token.
@@ -152,18 +153,21 @@ export async function tokens(request, env, user) {
   if (user.via !== 'session') throw new HttpError(403, 'Sign in with Google to manage agent tokens.');
   const { pathname } = new URL(request.url);
   if (pathname === '/api/tokens' && request.method === 'GET') {
-    return json({ tokens: (await env.DB.prepare('SELECT id,name,created_at,last_used_at FROM api_tokens WHERE revoked_at IS NULL ORDER BY created_at DESC').all()).results });
+    return json({ tokens: (await env.DB.prepare('SELECT id,name,scopes,created_at,last_used_at FROM api_tokens WHERE revoked_at IS NULL ORDER BY created_at DESC').all()).results.map(row => ({ ...row, scopes: parseScopes(row.scopes) })) });
   }
   if (pathname === '/api/tokens' && request.method === 'POST') {
     const body = await request.json();
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     if (!/^[\w .@-]{1,60}$/.test(name)) throw new HttpError(400, 'Name the token with up to 60 letters, numbers, spaces or . _ - @');
+    // Omitting scopes gives a token the full set. Ask for fewer to limit what an agent can do.
+    const scopes = body.scopes === undefined ? SCOPES : body.scopes;
+    if (!Array.isArray(scopes) || !scopes.length || scopes.some(scope => !SCOPES.includes(scope))) throw new HttpError(400, `Choose scopes from: ${SCOPES.join(', ')}`);
     const active = await env.DB.prepare('SELECT COUNT(*) AS n FROM api_tokens WHERE revoked_at IS NULL').first();
     if (active.n >= MAX_TOKENS) throw new HttpError(409, 'Revoke an unused token first.');
     const token = `pi_${b64(crypto.getRandomValues(new Uint8Array(32)))}`;
     const id = crypto.randomUUID();
-    await env.DB.prepare('INSERT INTO api_tokens (id,name,token_hash,created_at) VALUES (?,?,?,?)').bind(id, name, await hash(token), new Date().toISOString()).run();
-    return json({ id, name, token }, 201); // shown once; only its hash is kept
+    await env.DB.prepare('INSERT INTO api_tokens (id,name,token_hash,scopes,created_at) VALUES (?,?,?,?,?)').bind(id, name, await hash(token), [...new Set(scopes)].join(' '), new Date().toISOString()).run();
+    return json({ id, name, scopes: [...new Set(scopes)], token }, 201); // shown once; only its hash is kept
   }
   const match = pathname.match(/^\/api\/tokens\/([^/]+)$/);
   if (match && request.method === 'DELETE') {

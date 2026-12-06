@@ -1,5 +1,7 @@
 # Client interface
 
+> Historical note: this was written for the local `npx` app, which was removed in 0.4.0. The product is now the hosted Cloudflare Worker.
+
 Project Inbox is a local browser application with a compact mail layout: project navigation, message list, and reader. A deep navy sidebar separates project context from the warm white reading space. Cobalt marks primary actions and the selected message. Project chips keep account context visible.
 
 The interface is framework-free and uses system fonts. It requests no remote scripts, fonts, or images. The layout adapts to a list-to-reader flow on phones. Command/Control K focuses search; compose and reply use an accessible native dialog.

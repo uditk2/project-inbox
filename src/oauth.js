@@ -2,7 +2,7 @@
 // protected resource metadata, authorization server metadata, dynamic client registration, and the
 // authorization code flow with PKCE. People approve with the existing Google sign-in (the signed-in
 // session), so only addresses on ALLOWED_EMAILS can grant access. Clients get short-lived access
-// tokens that can only reach the read-only mail tools. The local npx app never loads this.
+// tokens that can only reach the /mcp endpoint, which has no delete or archive tools.
 import { HttpError, hash } from './core.js';
 import { authenticate, allowedEmails, seal, unseal } from './auth.js';
 
@@ -91,7 +91,7 @@ async function authorize(request, env) {
   const deny = redirectTo(redirectUri, { error: 'access_denied', state }).headers.get('Location');
   const host = new URL(redirectUri).host;
   const links = `<div class="row"><a class="button" href="/oauth/approve?req=${encodeURIComponent(req)}">Allow</a><a class="quiet" href="${escapeHtml(deny)}">Cancel</a></div>`;
-  return noticePage('Allow access to your mail?', `<strong>${escapeHtml(client.name)}</strong> (${escapeHtml(host)}) is asking to connect to Project Inbox as ${escapeHtml(user.email)}. It will be able to:</p><ul><li>list your projects and read your mail</li><li>fetch new mail from Resend</li></ul><p>It cannot send, delete, archive or change anything. You can cut off access at any time.`, 200, links);
+  return noticePage('Allow access to your mail?', `<strong>${escapeHtml(client.name)}</strong> (${escapeHtml(host)}) is asking to connect to Project Inbox as ${escapeHtml(user.email)}. It will be able to:</p><ul><li>list your projects and read your mail</li><li>fetch new mail from Resend</li><li>write drafts, and send or reply as your projects when you ask it to</li><li>read and update your task calendar</li></ul><p>It cannot delete or archive mail. You can cut off access at any time.`, 200, links);
 }
 
 async function approve(request, env) {
@@ -146,7 +146,7 @@ export async function verifyAccess(request, env) {
   if (!value || !env.DB) return null;
   const row = await env.DB.prepare("SELECT email,expires_at FROM oauth_tokens WHERE token_hash=? AND kind='access'").bind(await hash(value)).first();
   if (!row || row.expires_at < now() || !allowedEmails(env).includes(row.email)) return null;
-  return { email: row.email, via: 'oauth', demo: false };
+  return { email: row.email, via: 'oauth' };
 }
 
 // Routes under /.well-known/oauth-* and /oauth/. Returns null for any other path.

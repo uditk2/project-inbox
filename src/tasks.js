@@ -1,5 +1,5 @@
 // HTTP routes for calendar tasks.
-import {HttpError, json, denyDemo} from './core.js';
+import {HttpError, json} from './core.js';
 import {batchItems, calendarDate, plainObject} from './validate.js';
 import {TASK_STATUSES, saveTasks, upsertTask, taskHistory} from './task-model.js';
 
@@ -22,7 +22,6 @@ export async function tasks(request, env, user) {
   if (url.pathname === '/api/tasks') {
     if (method === 'GET') return list(url, env.DB);
     if (method === 'POST') {
-      denyDemo(user, 'save tasks');
       return json({tasks:await saveTasks(env.DB, batchItems(await request.json(), 'tasks', MAX_BATCH, 'tasks'))}, 201);
     }
     throw new HttpError(405, 'Method not allowed');
@@ -34,7 +33,6 @@ export async function tasks(request, env, user) {
   if (!task) throw new HttpError(404, 'Task not found');
   if (method === 'GET') return json({task, events:await taskHistory(env.DB, id)});
   if (method === 'PATCH') {
-    denyDemo(user, 'save tasks');
     return json({task:await upsertTask(env.DB, {...plainObject(await request.json(), 'Changes'), id})});
   }
   throw new HttpError(405, 'Method not allowed');

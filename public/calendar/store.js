@@ -1,4 +1,4 @@
-// Calendar state and everything that talks to the local API. Views read `cal` and call these functions;
+// Calendar state and everything that talks to the API. Views read `cal` and call these functions;
 // any change calls the subscribers so the screen redraws. Relies on `api` and `notice` from app.js.
 import { monthGrid, startOfMonth, ymd, today } from './format.js';
 
@@ -42,4 +42,3 @@ export async function saveTasks(tasks) {
   for (let i = 0; i < tasks.length; i += 100) await api('/api/tasks', { method: 'POST', body: JSON.stringify({ tasks: tasks.slice(i, i + 100) }) });
 }
 export const fetchTask = id => api(`/api/tasks/${encodeURIComponent(id)}`);
-export const scanCodex = () => api('/api/schedules/scan', { method: 'POST', body: JSON.stringify({ sources: ['codex'] }) });

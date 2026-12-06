@@ -25,4 +25,3 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm audit --omit=dev --audit-level=high
-      - run: npm pack --dry-run
